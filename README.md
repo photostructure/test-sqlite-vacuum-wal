@@ -89,9 +89,16 @@ The test produces color-coded output showing:
 - Comparison with expected values
 - Percentage differences
 
+## Visualizations
+
+SVG graphs showing experimental results are in the [`graphs/`](./graphs/) directory:
+- [`large-transaction-wal.svg`](./graphs/large-transaction-wal.svg) - Large transaction WAL growth
+- [`small-commits-wal.svg`](./graphs/small-commits-wal.svg) - Small commits with auto-checkpoint
+- [`vacuum-sequence.svg`](./graphs/vacuum-sequence.svg) - The critical VACUUM sequence
+
 ## Blog Post
 
-For a detailed explanation and SVG visualizations, see:
+For a detailed explanation and analysis, see:
 https://photostructure.com/coding/how-to-vacuum-sqlite/
 
 ## License

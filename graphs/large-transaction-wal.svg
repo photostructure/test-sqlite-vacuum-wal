@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400">
+  <style>
+    .title { font: bold 20px sans-serif; fill: #333; }
+    .label { font: 14px sans-serif; fill: #666; }
+    .value { font: 12px monospace; fill: #333; }
+    .bar-db { fill: #4A90E2; }
+    .bar-wal { fill: #F5A623; }
+    .axis { stroke: #999; stroke-width: 2; }
+    .grid { stroke: #ddd; stroke-width: 1; }
+  </style>
+
+  <!-- Title -->
+  <text x="400" y="30" class="title" text-anchor="middle">Large Transaction: 100 Rows × 1MB</text>
+
+  <!-- Y-axis labels -->
+  <text x="50" y="80" class="label" text-anchor="end">120 MB</text>
+  <text x="50" y="155" class="label" text-anchor="end">90 MB</text>
+  <text x="50" y="230" class="label" text-anchor="end">60 MB</text>
+  <text x="50" y="305" class="label" text-anchor="end">30 MB</text>
+  <text x="50" y="380" class="label" text-anchor="end">0 MB</text>
+
+  <!-- Grid lines -->
+  <line x1="60" y1="80" x2="760" y2="80" class="grid"/>
+  <line x1="60" y1="155" x2="760" y2="155" class="grid"/>
+  <line x1="60" y1="230" x2="760" y2="230" class="grid"/>
+  <line x1="60" y1="305" x2="760" y2="305" class="grid"/>
+
+  <!-- Axes -->
+  <line x1="60" y1="380" x2="760" y2="380" class="axis"/>
+  <line x1="60" y1="80" x2="60" y2="380" class="axis"/>
+
+  <!-- Before: DB=4KB, WAL=8KB -->
+  <rect x="100" y="379" width="80" height="1" class="bar-db"/>
+  <rect x="190" y="379" width="80" height="1" class="bar-wal"/>
+  <text x="140" y="395" class="value" text-anchor="middle">4KB</text>
+  <text x="230" y="395" class="value" text-anchor="middle">8KB</text>
+  <text x="165" y="70" class="label" text-anchor="middle">Before Insert</text>
+
+  <!-- After: DB=100.14MB, WAL=100.74MB -->
+  <rect x="400" y="130" width="80" height="250" class="bar-db"/>
+  <rect x="490" y="127" width="80" height="253" class="bar-wal"/>
+  <text x="440" y="395" class="value" text-anchor="middle">100.14MB</text>
+  <text x="530" y="395" class="value" text-anchor="middle">100.74MB</text>
+  <text x="490" y="70" class="label" text-anchor="middle">After Insert</text>
+
+  <!-- Legend -->
+  <rect x="620" y="100" width="30" height="20" class="bar-db"/>
+  <text x="660" y="115" class="label">Main DB</text>
+  <rect x="620" y="130" width="30" height="20" class="bar-wal"/>
+  <text x="660" y="145" class="label">WAL File</text>
+
+</svg>

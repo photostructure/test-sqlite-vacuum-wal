@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400">
+  <style>
+    .title { font: bold 20px sans-serif; fill: #333; }
+    .label { font: 14px sans-serif; fill: #666; }
+    .value { font: 12px monospace; fill: #333; }
+    .line-wal { stroke: #F5A623; stroke-width: 3; fill: none; }
+    .point { fill: #F5A623; }
+    .axis { stroke: #999; stroke-width: 2; }
+    .grid { stroke: #ddd; stroke-width: 1; }
+    .threshold { stroke: #E74C3C; stroke-width: 2; stroke-dasharray: 5,5; }
+  </style>
+
+  <!-- Title -->
+  <text x="400" y="30" class="title" text-anchor="middle">Small Commits: WAL Plateaus at ~4MB</text>
+
+  <!-- Y-axis -->
+  <text x="50" y="80" class="label" text-anchor="end">5 MB</text>
+  <text x="50" y="155" class="label" text-anchor="end">4 MB</text>
+  <text x="50" y="230" class="label" text-anchor="end">3 MB</text>
+  <text x="50" y="305" class="label" text-anchor="end">2 MB</text>
+  <text x="50" y="380" class="label" text-anchor="end">0 MB</text>
+
+  <!-- X-axis labels -->
+  <text x="100" y="395" class="label" text-anchor="middle">0</text>
+  <text x="250" y="395" class="label" text-anchor="middle">25</text>
+  <text x="400" y="395" class="label" text-anchor="middle">50</text>
+  <text x="550" y="395" class="label" text-anchor="middle">75</text>
+  <text x="700" y="395" class="label" text-anchor="middle">100</text>
+  <text x="400" y="410" class="label" text-anchor="middle" font-style="italic">Commits</text>
+
+  <!-- Grid -->
+  <line x1="60" y1="155" x2="760" y2="155" class="grid"/>
+  <line x1="60" y1="230" x2="760" y2="230" class="grid"/>
+  <line x1="60" y1="305" x2="760" y2="305" class="grid"/>
+
+  <!-- Auto-checkpoint threshold line -->
+  <line x1="60" y1="160" x2="760" y2="160" class="threshold"/>
+  <text x="765" y="165" class="label" fill="#E74C3C">~3.9MB threshold</text>
+
+  <!-- Axes -->
+  <line x1="60" y1="380" x2="760" y2="380" class="axis"/>
+  <line x1="60" y1="80" x2="60" y2="380" class="axis"/>
+
+  <!-- WAL size line (plateaus at 4MB) -->
+  <polyline points="100,380 160,200 220,165 280,160 340,158 400,160 460,158 520,160 580,158 640,160 700,158" class="line-wal"/>
+
+  <!-- Key points -->
+  <circle cx="220" cy="165" r="5" class="point"/>
+  <text x="220" y="150" class="value" text-anchor="middle">4.07MB</text>
+
+  <circle cx="700" cy="158" r="5" class="point"/>
+  <text x="700" y="145" class="value" text-anchor="middle">4.07MB</text>
+
+  <!-- Annotation -->
+  <text x="450" y="200" class="label" font-style="italic">Auto-checkpoint prevents</text>
+  <text x="450" y="220" class="label" font-style="italic">unbounded WAL growth</text>
+</svg>
