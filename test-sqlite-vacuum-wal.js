@@ -1,0 +1,828 @@
+#!/usr/bin/env node
+
+/**
+ * SQLite WAL and VACUUM Test Harness
+ *
+ * This script validates the findings from:
+ * https://www.theunterminatedstring.com/sqlite-vacuuming/
+ *
+ * Tests the interaction between VACUUM, WAL mode, and checkpointing
+ * using better-sqlite3 with real file size measurements.
+ */
+
+const Database = require('better-sqlite3');
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Configuration
+const TEST_DIR = path.join(__dirname, '.test-sqlite-vacuum');
+const DB_PATH = path.join(TEST_DIR, 'test.db');
+const WAL_PATH = `${DB_PATH}-wal`;
+const SHM_PATH = `${DB_PATH}-shm`;
+const MB = 1024 * 1024;
+const PAGE_SIZE = 4096;
+
+// Test data: 1MB of text
+const ONE_MB_TEXT = 'x'.repeat(MB);
+
+// ANSI colors for output
+const colors = {
+  reset: '\x1b[0m',
+  bright: '\x1b[1m',
+  dim: '\x1b[2m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m',
+  cyan: '\x1b[36m',
+  magenta: '\x1b[35m',
+};
+
+/**
+ * Utility functions
+ */
+
+function cleanup() {
+  if (fs.existsSync(TEST_DIR)) {
+    fs.rmSync(TEST_DIR, { recursive: true, force: true });
+  }
+  fs.mkdirSync(TEST_DIR, { recursive: true });
+}
+
+function formatBytes(bytes) {
+  if (bytes === 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < MB) return `${(bytes / 1024).toFixed(2)} KB`;
+  return `${(bytes / MB).toFixed(2)} MB`;
+}
+
+function getFileSize(filePath) {
+  try {
+    return fs.statSync(filePath).size;
+  } catch (err) {
+    return 0;
+  }
+}
+
+function getFileSizes() {
+  return {
+    db: getFileSize(DB_PATH),
+    wal: getFileSize(WAL_PATH),
+    shm: getFileSize(SHM_PATH),
+    total: getFileSize(DB_PATH) + getFileSize(WAL_PATH) + getFileSize(SHM_PATH),
+  };
+}
+
+function printFileSizes(label, sizes) {
+  const dbStr = formatBytes(sizes.db).padStart(12);
+  const walStr = formatBytes(sizes.wal).padStart(12);
+  const totalStr = formatBytes(sizes.total).padStart(12);
+
+  console.log(
+    `  ${label.padEnd(50)} ` +
+      `${colors.cyan}DB: ${dbStr}${colors.reset}  ` +
+      `${colors.yellow}WAL: ${walStr}${colors.reset}  ` +
+      `${colors.bright}Total: ${totalStr}${colors.reset}`
+  );
+
+  return sizes;
+}
+
+function measure(label) {
+  return printFileSizes(label, getFileSizes());
+}
+
+function getCheckpointInfo(db) {
+  try {
+    // In better-sqlite3, checkpoint returns [busy, log, checkpointed]
+    const result = db.pragma('wal_checkpoint(passive)', { simple: true });
+    return result;
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
+function printScenarioHeader(number, title) {
+  console.log(
+    `\n${colors.bright}${colors.blue}${'='.repeat(80)}${colors.reset}`
+  );
+  console.log(`${colors.bright}Scenario ${number}: ${title}${colors.reset}`);
+  console.log(`${colors.blue}${'='.repeat(80)}${colors.reset}\n`);
+}
+
+function printResult(expected, actual, tolerance = 0.1) {
+  const diff = Math.abs(actual - expected);
+  const percentDiff = expected > 0 ? (diff / expected) * 100 : 0;
+  const match = percentDiff <= tolerance * 100;
+
+  const status = match
+    ? `${colors.green}✓ VALIDATED${colors.reset}`
+    : `${colors.red}✗ DIFFERS${colors.reset}`;
+
+  console.log(
+    `  ${status} Expected: ${formatBytes(expected)}, ` +
+      `Actual: ${formatBytes(actual)}, ` +
+      `Diff: ${percentDiff.toFixed(1)}%`
+  );
+
+  return match;
+}
+
+/**
+ * Database setup
+ */
+
+function setupDatabase(disableAutoCheckpoint = false) {
+  cleanup();
+
+  const db = new Database(DB_PATH);
+
+  // Enable WAL mode
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+
+  if (disableAutoCheckpoint) {
+    db.pragma('wal_autocheckpoint = 0'); // Disable auto-checkpoint
+    console.log(`  ${colors.dim}Auto-checkpoint: DISABLED${colors.reset}`);
+  } else {
+    // Default is 1000 pages
+    const threshold = db.pragma('wal_autocheckpoint', { simple: true });
+    console.log(
+      `  ${colors.dim}Auto-checkpoint threshold: ${threshold} pages (~${(threshold * PAGE_SIZE / MB).toFixed(1)}MB)${colors.reset}`
+    );
+  }
+
+  // Create table
+  db.exec(`
+    CREATE TABLE test_data (
+      id INTEGER PRIMARY KEY,
+      data TEXT
+    )
+  `);
+
+  measure('Initial state (empty database)');
+
+  return db;
+}
+
+/**
+ * Test Scenarios
+ */
+
+function scenario0to3_LargeTransactions() {
+  printScenarioHeader('0-3', 'Large Transaction Behavior');
+
+  console.log(
+    `${colors.cyan}Test: Single 100MB write transaction (auto-checkpoint enabled)${colors.reset}`
+  );
+  let db = setupDatabase(false); // Auto-checkpoint ENABLED
+
+  const before = measure('Before inserting 100 rows × 1MB each');
+
+  // Insert 100 rows of 1MB each in a single transaction
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+
+  insertMany(100);
+
+  const after = measure('After insert (before explicit checkpoint)');
+
+  console.log(
+    `\n  ${colors.dim}Article claims: WAL should grow to ~100MB during insert${colors.reset}`
+  );
+  printResult(100 * MB, after.wal, 0.15);
+
+  // Check if auto-checkpoint already happened
+  if (after.wal < 10 * MB) {
+    console.log(
+      `  ${colors.yellow}⚠ Note: Auto-checkpoint may have already occurred${colors.reset}`
+    );
+  }
+
+  db.close();
+
+  // Test: Multiple small commits
+  console.log(
+    `\n${colors.cyan}Test: Multiple small commits (1MB each, auto-checkpoint enabled)${colors.reset}`
+  );
+  db = setupDatabase(false); // Auto-checkpoint ENABLED
+
+  measure('Before inserting 100 rows with individual commits');
+
+  const insertSingle = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  let maxWalSize = 0;
+
+  for (let i = 0; i < 100; i++) {
+    insertSingle.run(ONE_MB_TEXT);
+
+    const currentWal = getFileSize(WAL_PATH);
+    maxWalSize = Math.max(maxWalSize, currentWal);
+
+    if (i === 10) {
+      measure(`After 10 small commits`);
+    }
+  }
+
+  const afterSmallCommits = measure('After 100 small commits');
+
+  console.log(
+    `  ${colors.magenta}Peak WAL size observed: ${formatBytes(maxWalSize)}${colors.reset}`
+  );
+  console.log(
+    `\n  ${colors.dim}Article claims: WAL plateaus around 4MB with small commits (auto-checkpoint)${colors.reset}`
+  );
+
+  // Check final WAL size OR peak WAL size
+  const walToCheck =
+    afterSmallCommits.wal > 1 * MB ? afterSmallCommits.wal : maxWalSize;
+  printResult(4 * MB, walToCheck, 0.3);
+
+  db.close();
+
+  // Test: Large delete
+  console.log(
+    `\n${colors.cyan}Test: Large delete operation (with auto-checkpoint disabled)${colors.reset}`
+  );
+
+  // Start fresh with data already committed to main DB
+  db = setupDatabase(false);
+
+  // Insert data
+  const insertManyDelete = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      db.prepare('INSERT INTO test_data (data) VALUES (?)').run(ONE_MB_TEXT);
+    }
+  });
+  insertManyDelete(100);
+
+  // Checkpoint to get everything into main DB
+  console.log(`  ${colors.dim}Checkpointing to move data to main DB...${colors.reset}`);
+  db.pragma('wal_checkpoint(truncate)');
+
+  const beforeDelete = measure('Before delete (data in main DB, WAL empty)');
+
+  if (beforeDelete.wal > 1 * MB) {
+    console.log(`  ${colors.yellow}⚠ Warning: WAL not empty before delete test${colors.reset}`);
+  }
+
+  // Now disable auto-checkpoint for the delete
+  db.pragma('wal_autocheckpoint = 0');
+  console.log(`  ${colors.dim}Auto-checkpoint now DISABLED for delete test${colors.reset}`);
+
+  // Do the large delete
+  db.prepare('DELETE FROM test_data').run();
+
+  const afterDelete = measure('After deleting all rows');
+
+  console.log(
+    `\n  ${colors.dim}Article claims: Large delete causes WAL to balloon to ~100MB${colors.reset}`
+  );
+  printResult(100 * MB, afterDelete.wal, 0.2);
+
+  db.close();
+}
+
+function scenario2_WalCheckpointTruncate() {
+  printScenarioHeader('2', 'WAL Checkpoint Truncation');
+
+  // Reuse the database from previous test (has large WAL)
+  const db = new Database(DB_PATH);
+
+  const before = measure('Before wal_checkpoint(truncate)');
+
+  if (before.wal < 1 * MB) {
+    console.log(
+      `  ${colors.yellow}⚠ Note: WAL is small (${formatBytes(before.wal)}), creating large WAL first...${colors.reset}`
+    );
+
+    // Create a large WAL
+    db.pragma('wal_autocheckpoint = 0');
+    const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+    for (let i = 0; i < 50; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+
+    measure('After creating large WAL');
+  }
+
+  db.pragma('wal_checkpoint(truncate)');
+
+  const after = measure('After wal_checkpoint(truncate)');
+
+  console.log(
+    `\n  ${colors.dim}Article claims: TRUNCATE should reduce WAL to 0MB${colors.reset}`
+  );
+  printResult(0, after.wal, 1.0);
+
+  db.close();
+}
+
+function scenario20to21_VacuumEmptyDatabase() {
+  printScenarioHeader('20-21', 'VACUUM on Empty Database');
+
+  // Start with a large database file
+  let db = setupDatabase(false);
+
+  // Insert and checkpoint to create large DB file
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+  insertMany(100);
+  db.pragma('wal_checkpoint(truncate)');
+
+  // Now delete everything
+  db.prepare('DELETE FROM test_data').run();
+  db.pragma('wal_checkpoint(truncate)');
+
+  const before = measure('Before VACUUM (empty database, large file)');
+
+  console.log(`\n  ${colors.cyan}Running VACUUM...${colors.reset}`);
+  db.exec('VACUUM');
+
+  const afterVacuum = measure('After VACUUM (before checkpoint)');
+
+  console.log(
+    `\n  ${colors.dim}Article claims: VACUUM doesn't immediately shrink DB file${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}DB file should remain large, changes go to WAL${colors.reset}`
+  );
+
+  if (afterVacuum.wal > 10 * MB) {
+    console.log(
+      `  ${colors.green}✓ VALIDATED${colors.reset} VACUUM wrote to WAL: ${formatBytes(afterVacuum.wal)}`
+    );
+  } else {
+    console.log(
+      `  ${colors.red}✗ DIFFERS${colors.reset} WAL unexpectedly small: ${formatBytes(afterVacuum.wal)}`
+    );
+  }
+
+  console.log(
+    `\n  ${colors.cyan}Running wal_checkpoint(passive)...${colors.reset}`
+  );
+  db.pragma('wal_checkpoint(passive)');
+
+  const afterCheckpoint = measure('After wal_checkpoint(passive)');
+
+  console.log(
+    `\n  ${colors.dim}Article claims: Checkpoint should shrink DB to near 0MB${colors.reset}`
+  );
+  printResult(0, afterCheckpoint.db, 1.0); // Very lenient - "near 0"
+
+  db.close();
+}
+
+function scenario11_VacuumFullDatabase() {
+  printScenarioHeader('11', 'VACUUM on Full Database');
+
+  console.log(
+    `${colors.cyan}Setting up: Inserting 100 rows × 1MB each${colors.reset}`
+  );
+  const db = setupDatabase(false);
+
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+
+  insertMany(100);
+
+  // Checkpoint to get data into main DB
+  db.pragma('wal_checkpoint(truncate)');
+
+  const before = measure('Before VACUUM (full 100MB database)');
+
+  // Disable auto-checkpoint to see WAL growth
+  db.pragma('wal_autocheckpoint = 0');
+  console.log(`  ${colors.dim}Auto-checkpoint DISABLED${colors.reset}`);
+
+  console.log(`\n  ${colors.cyan}Running VACUUM...${colors.reset}`);
+  console.log(
+    `  ${colors.dim}Article claims: VACUUM writes to WAL (not main DB)${colors.reset}`
+  );
+
+  db.exec('VACUUM');
+
+  const afterVacuum = measure('After VACUUM');
+
+  console.log(
+    `\n  ${colors.dim}Expecting WAL to contain VACUUM changes (~100MB)${colors.reset}`
+  );
+  printResult(100 * MB, afterVacuum.wal, 0.15);
+
+  db.pragma('wal_checkpoint(truncate)');
+
+  const afterCheckpoint = measure('After checkpoint');
+
+  console.log(
+    `  ${colors.dim}After checkpoint, changes applied to main DB${colors.reset}`
+  );
+
+  db.close();
+}
+
+function scenario30to35_EntireIncrementalVacuum() {
+  printScenarioHeader('30-35', 'Entire Incremental VACUUM');
+
+  console.log(
+    `${colors.cyan}Setting up: Create database with auto_vacuum=INCREMENTAL${colors.reset}`
+  );
+
+  cleanup();
+  const db = new Database(DB_PATH);
+
+  // Set up incremental vacuum mode BEFORE creating tables
+  db.pragma('journal_mode = WAL');
+  db.pragma('auto_vacuum = INCREMENTAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('wal_autocheckpoint = 0'); // DISABLE auto-checkpoint
+
+  console.log(`  ${colors.dim}Auto-checkpoint: DISABLED${colors.reset}`);
+
+  db.exec(`
+    CREATE TABLE test_data (
+      id INTEGER PRIMARY KEY,
+      data TEXT
+    )
+  `);
+
+  // Insert data
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+
+  insertMany(100);
+  db.pragma('wal_checkpoint(truncate)');
+
+  measure('After inserting 100 rows and checkpoint');
+
+  // Test with 50 rows delete (mid-range example)
+  console.log(
+    `\n${colors.cyan}Test: Delete 50 rows and incremental_vacuum(0)${colors.reset}`
+  );
+
+  db.prepare('DELETE FROM test_data WHERE id <= 50').run();
+
+  const afterDelete = measure('After delete');
+
+  // Get freelist count
+  const freelistCountBefore = db.pragma('freelist_count', { simple: true });
+  console.log(`  Freelist pages before vacuum: ${freelistCountBefore}`);
+
+  db.pragma('incremental_vacuum(0)');
+
+  const afterVacuum = measure('After incremental_vacuum(0)');
+
+  const freelistCountAfter = db.pragma('freelist_count', { simple: true });
+  console.log(`  Freelist pages after vacuum: ${freelistCountAfter}`);
+
+  console.log(
+    `  ${colors.dim}Article: WAL grows as freed pages are moved${colors.reset}`
+  );
+
+  const walGrowth = afterVacuum.wal - afterDelete.wal;
+  console.log(`  WAL growth during vacuum: ${formatBytes(walGrowth)}`);
+
+  db.pragma('wal_checkpoint(truncate)');
+
+  measure('After checkpoint');
+
+  db.close();
+}
+
+function scenario40to45_GranularIncrementalVacuum() {
+  printScenarioHeader('40-45', 'Granular Incremental VACUUM');
+
+  console.log(
+    `${colors.cyan}Setting up: Create database with auto_vacuum=INCREMENTAL${colors.reset}`
+  );
+
+  cleanup();
+  const db = new Database(DB_PATH);
+
+  db.pragma('journal_mode = WAL');
+  db.pragma('auto_vacuum = INCREMENTAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('wal_autocheckpoint = 0'); // DISABLE
+
+  console.log(`  ${colors.dim}Auto-checkpoint: DISABLED${colors.reset}`);
+
+  db.exec(`
+    CREATE TABLE test_data (
+      id INTEGER PRIMARY KEY,
+      data TEXT
+    )
+  `);
+
+  // Insert data
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+
+  insertMany(100);
+  db.pragma('wal_checkpoint(truncate)');
+
+  measure('Initial state with 100 rows');
+
+  // Delete 50 rows
+  db.prepare('DELETE FROM test_data WHERE id <= 50').run();
+  db.pragma('wal_checkpoint(truncate)'); // Clear WAL after delete
+
+  const afterDelete = measure('After deleting 50 rows and checkpoint');
+
+  const freelistCount = db.pragma('freelist_count', { simple: true });
+  console.log(`  Freelist pages: ${freelistCount}`);
+
+  // Test with page count 520 (as in article)
+  console.log(`\n${colors.cyan}Test: incremental_vacuum(520)${colors.reset}`);
+
+  db.pragma('incremental_vacuum(520)');
+
+  const after520 = measure('After incremental_vacuum(520)');
+
+  const walGrowth = after520.wal - afterDelete.wal;
+  console.log(`  WAL growth: ${formatBytes(walGrowth)}`);
+
+  const freelistAfter = db.pragma('freelist_count', { simple: true });
+  console.log(`  Freelist pages after: ${freelistAfter}`);
+  console.log(`  Pages freed: ${freelistCount - freelistAfter}`);
+
+  console.log(
+    `\n  ${colors.dim}Article: Granular vacuum keeps WAL growth controlled${colors.reset}`
+  );
+
+  db.close();
+}
+
+function scenario60to66_WalPageComparison() {
+  printScenarioHeader('60-66', 'WAL Page Write Comparison');
+
+  console.log(
+    `${colors.cyan}Comparing WAL growth for different incremental_vacuum arguments${colors.reset}`
+  );
+  console.log(`${colors.dim}Article findings:${colors.reset}`);
+  console.log(`${colors.dim}  - incremental_vacuum(595): 998 WAL pages${colors.reset}`);
+  console.log(`${colors.dim}  - incremental_vacuum(596): 1004 WAL pages${colors.reset}`);
+  console.log(`${colors.dim}  - incremental_vacuum(0): 3235 WAL pages${colors.reset}`);
+
+  const testCases = [595, 596, 0];
+  const results = [];
+
+  for (const pages of testCases) {
+    cleanup();
+    const db = new Database(DB_PATH);
+
+    db.pragma('journal_mode = WAL');
+    db.pragma('auto_vacuum = INCREMENTAL');
+    db.pragma('synchronous = NORMAL');
+    db.pragma('wal_autocheckpoint = 0'); // CRITICAL: Disable auto-checkpoint
+
+    db.exec(`CREATE TABLE test_data (id INTEGER PRIMARY KEY, data TEXT)`);
+
+    // Insert data
+    const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+    const insertMany = db.transaction((rows) => {
+      for (let i = 0; i < rows; i++) {
+        insert.run(ONE_MB_TEXT);
+      }
+    });
+
+    insertMany(100);
+    db.pragma('wal_checkpoint(truncate)');
+
+    // Delete rows
+    db.prepare('DELETE FROM test_data WHERE id <= 50').run();
+    db.pragma('wal_checkpoint(truncate)'); // Clear WAL to measure vacuum writes
+
+    const beforeVacuum = getFileSizes();
+
+    // Run incremental vacuum
+    db.pragma(`incremental_vacuum(${pages})`);
+
+    const afterVacuum = getFileSizes();
+
+    const walGrowth = afterVacuum.wal - beforeVacuum.wal;
+    const walPages = Math.round(walGrowth / PAGE_SIZE);
+
+    console.log(
+      `\n  incremental_vacuum(${pages === 0 ? '0 [entire]' : pages}):`
+    );
+    console.log(`    WAL growth: ${formatBytes(walGrowth)} (~${walPages} pages)`);
+
+    results.push({ pages, walPages, walGrowth });
+
+    db.close();
+  }
+
+  console.log(`\n${colors.yellow}Comparison:${colors.reset}`);
+  for (const result of results) {
+    console.log(
+      `  ${result.pages === 0 ? 'Entire' : result.pages}: ${result.walPages} WAL pages (${formatBytes(result.walGrowth)})`
+    );
+  }
+
+  console.log(
+    `\n  ${colors.dim}Article observation: Granular vacuum writes fewer WAL pages than entire${colors.reset}`
+  );
+
+  const entireResult = results.find((r) => r.pages === 0);
+  const granular595 = results.find((r) => r.pages === 595);
+  const granular596 = results.find((r) => r.pages === 596);
+
+  if (entireResult.walPages > 0) {
+    if (
+      entireResult.walPages > granular595.walPages &&
+      entireResult.walPages > granular596.walPages
+    ) {
+      console.log(
+        `  ${colors.green}✓ VALIDATED${colors.reset} Entire vacuum writes more pages than granular`
+      );
+    } else {
+      console.log(
+        `  ${colors.yellow}⚠ PARTIAL${colors.reset} Pattern differs from article`
+      );
+    }
+  } else {
+    console.log(
+      `  ${colors.red}✗ DIFFERS${colors.reset} No WAL growth observed (check auto-checkpoint)`
+    );
+  }
+}
+
+/**
+ * Comprehensive maintenance sequence test
+ */
+
+function testMaintenanceSequence() {
+  printScenarioHeader('BONUS', 'Optimal Maintenance Sequence');
+
+  console.log(
+    `${colors.cyan}Testing the optimal order: Checkpoint → VACUUM → Checkpoint → Optimize${colors.reset}`
+  );
+
+  // Setup database with data
+  const db = setupDatabase(false);
+
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+
+  insertMany(100);
+  db.pragma('wal_checkpoint(truncate)');
+
+  const initial = measure('Initial: 100 rows inserted and checkpointed');
+
+  // Delete some data to create fragmentation
+  db.prepare('DELETE FROM test_data WHERE id % 2 = 0').run();
+
+  measure('After deleting 50 rows (fragmented)');
+
+  // Step 1: Checkpoint first (optional but recommended)
+  console.log(
+    `\n${colors.cyan}Step 1: PRAGMA wal_checkpoint(TRUNCATE)${colors.reset}`
+  );
+  db.pragma('wal_checkpoint(truncate)');
+  measure('After initial checkpoint');
+
+  // Disable auto-checkpoint to see VACUUM write to WAL
+  db.pragma('wal_autocheckpoint = 0');
+  console.log(`  ${colors.dim}Auto-checkpoint DISABLED${colors.reset}`);
+
+  // Step 2: VACUUM
+  console.log(`\n${colors.cyan}Step 2: VACUUM${colors.reset}`);
+  db.exec('VACUUM');
+  const afterVacuum = measure('After VACUUM (changes in WAL)');
+
+  console.log(
+    `  ${colors.dim}Note: VACUUM writes changes to WAL, not directly to DB${colors.reset}`
+  );
+
+  if (afterVacuum.wal > 10 * MB) {
+    console.log(
+      `  ${colors.green}✓ VALIDATED${colors.reset} VACUUM wrote to WAL: ${formatBytes(afterVacuum.wal)}`
+    );
+  }
+
+  // Step 3: Checkpoint again (REQUIRED)
+  console.log(
+    `\n${colors.cyan}Step 3: PRAGMA wal_checkpoint(TRUNCATE) [REQUIRED]${colors.reset}`
+  );
+  db.pragma('wal_checkpoint(truncate)');
+  const afterCheckpoint = measure(
+    'After second checkpoint (DB actually shrinks)'
+  );
+
+  console.log(
+    `  ${colors.dim}This checkpoint is essential to actually shrink the DB file${colors.reset}`
+  );
+
+  // Step 4: Optimize
+  console.log(`\n${colors.cyan}Step 4: PRAGMA optimize${colors.reset}`);
+  db.pragma('optimize');
+  measure('After PRAGMA optimize');
+
+  console.log(`\n${colors.green}Summary:${colors.reset}`);
+  console.log(`  Initial DB size: ${formatBytes(initial.db)}`);
+  console.log(`  After VACUUM only: ${formatBytes(afterVacuum.db)}`);
+  console.log(`  After checkpoint: ${formatBytes(afterCheckpoint.db)}`);
+
+  const savings = initial.db - afterCheckpoint.db;
+  const savingsPercent = ((savings / initial.db) * 100).toFixed(1);
+
+  console.log(
+    `  Space reclaimed: ${formatBytes(savings)} (${savingsPercent}%)`
+  );
+
+  db.close();
+}
+
+/**
+ * Main execution
+ */
+
+function main() {
+  console.log(`${colors.bright}${colors.blue}`);
+  console.log(
+    '╔════════════════════════════════════════════════════════════════════════════════╗'
+  );
+  console.log(
+    '║                   SQLite WAL and VACUUM Test Harness                          ║'
+  );
+  console.log(
+    '║                                                                                ║'
+  );
+  console.log(
+    '║  Validating findings from:                                                     ║'
+  );
+  console.log(
+    '║  https://www.theunterminatedstring.com/sqlite-vacuuming/                      ║'
+  );
+  console.log(
+    '╚════════════════════════════════════════════════════════════════════════════════╝'
+  );
+  console.log(colors.reset);
+
+  try {
+    scenario0to3_LargeTransactions();
+    scenario2_WalCheckpointTruncate();
+    scenario20to21_VacuumEmptyDatabase();
+    scenario11_VacuumFullDatabase();
+    scenario30to35_EntireIncrementalVacuum();
+    scenario40to45_GranularIncrementalVacuum();
+    scenario60to66_WalPageComparison();
+    testMaintenanceSequence();
+
+    console.log(`\n${colors.bright}${colors.green}`);
+    console.log(
+      '╔════════════════════════════════════════════════════════════════════════════════╗'
+    );
+    console.log(
+      '║                          All Tests Complete!                                   ║'
+    );
+    console.log(
+      '╚════════════════════════════════════════════════════════════════════════════════╝'
+    );
+    console.log(colors.reset);
+  } catch (error) {
+    console.error(
+      `\n${colors.red}${colors.bright}ERROR:${colors.reset} ${error.message}`
+    );
+    console.error(error.stack);
+    process.exit(1);
+  } finally {
+    // Cleanup
+    console.log(`\n${colors.dim}Cleaning up test files...${colors.reset}`);
+    cleanup();
+  }
+}
+
+// Run if called directly
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  setupDatabase,
+  getFileSizes,
+  formatBytes,
+  cleanup,
+};

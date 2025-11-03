@@ -1,0 +1,30 @@
+{
+  "name": "test-sqlite-vacuum-wal",
+  "version": "1.0.0",
+  "description": "Validates SQLite WAL and VACUUM behavior - proves that VACUUM writes to WAL, requiring a checkpoint to actually shrink the database",
+  "main": "test-sqlite-vacuum-wal.js",
+  "scripts": {
+    "test": "node test-sqlite-vacuum-wal.js",
+    "start": "node test-sqlite-vacuum-wal.js"
+  },
+  "keywords": [
+    "sqlite",
+    "wal",
+    "vacuum",
+    "checkpoint",
+    "database",
+    "testing"
+  ],
+  "author": "Matthew McEachen",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/photostructure/test-sqlite-vacuum-wal.git"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.10.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
