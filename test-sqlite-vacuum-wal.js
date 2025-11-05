@@ -22,7 +22,76 @@ const SHM_PATH = `${DB_PATH}-shm`;
 const MB = 1024 * 1024;
 const PAGE_SIZE = 4096;
 
-// Test data: 1MB of text
+// Realistic test data generators
+function generateString(length) {
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ';
+  let result = '';
+  for (let i = 0; i < length; i++) {
+    result += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return result;
+}
+
+function generateRowData(targetSizeBytes) {
+  // Calculate how much data we need in variable-length fields
+  // Fixed overhead: ~200 bytes for integers, floats, small strings
+  const variableDataSize = targetSizeBytes - 200;
+
+  // Distribute across 3 large text fields (like file paths, descriptions, metadata)
+  const largeFieldSize = Math.floor(variableDataSize / 3);
+  const mediumFieldSize = Math.floor(variableDataSize / 20);
+
+  return {
+    // IDs and counters
+    asset_id: Math.floor(Math.random() * 1000000),
+    file_id: Math.floor(Math.random() * 1000000),
+    folder_id: Math.floor(Math.random() * 10000),
+
+    // Timestamps (as integers - Unix epoch)
+    captured_at: Date.now() - Math.floor(Math.random() * 365 * 86400 * 1000),
+    imported_at: Date.now(),
+    modified_at: Date.now(),
+
+    // Dimensions and sizes
+    width: Math.floor(Math.random() * 8000),
+    height: Math.floor(Math.random() * 6000),
+    file_size_bytes: Math.floor(Math.random() * 50 * MB),
+
+    // Floats - GPS, ratings, etc
+    latitude: (Math.random() - 0.5) * 180,
+    longitude: (Math.random() - 0.5) * 360,
+    rating: Math.random() * 5,
+    exposure_time: Math.random() * 30,
+    f_number: 1.4 + Math.random() * 20,
+    iso_speed: 100 + Math.floor(Math.random() * 6300),
+    focal_length: Math.random() * 600,
+
+    // Variable-length strings (this is where fragmentation happens)
+    file_path: generateString(mediumFieldSize),
+    original_path: generateString(mediumFieldSize),
+    description: generateString(largeFieldSize),
+    metadata_json: generateString(largeFieldSize),
+    tags_json: generateString(largeFieldSize),
+
+    // Medium strings
+    camera_make: generateString(50),
+    camera_model: generateString(100),
+    lens_model: generateString(100),
+    software: generateString(80),
+
+    // Small strings
+    mime_type: 'image/jpeg',
+    orientation: ['landscape', 'portrait', 'square'][Math.floor(Math.random() * 3)],
+
+    // Boolean flags (stored as integers)
+    is_favorite: Math.random() > 0.8 ? 1 : 0,
+    is_hidden: Math.random() > 0.95 ? 1 : 0,
+    has_gps: Math.random() > 0.3 ? 1 : 0,
+    has_face: Math.random() > 0.4 ? 1 : 0,
+  };
+}
+
+// Legacy test data for backward compatibility with existing scenarios
 const ONE_MB_TEXT = 'x'.repeat(MB);
 
 // ANSI colors for output
@@ -132,6 +201,41 @@ function printResult(expected, actual, tolerance = 0.1) {
  * Database setup
  */
 
+// Legacy setup for existing tests (simple schema)
+function setupDatabaseLegacy(disableAutoCheckpoint = false) {
+  cleanup();
+
+  const db = new Database(DB_PATH);
+
+  // Enable WAL mode
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+
+  if (disableAutoCheckpoint) {
+    db.pragma('wal_autocheckpoint = 0'); // Disable auto-checkpoint
+    console.log(`  ${colors.dim}Auto-checkpoint: DISABLED${colors.reset}`);
+  } else {
+    // Default is 1000 pages
+    const threshold = db.pragma('wal_autocheckpoint', { simple: true });
+    console.log(
+      `  ${colors.dim}Auto-checkpoint threshold: ${threshold} pages (~${(threshold * PAGE_SIZE / MB).toFixed(1)}MB)${colors.reset}`
+    );
+  }
+
+  // Create simple table (legacy)
+  db.exec(`
+    CREATE TABLE test_data (
+      id INTEGER PRIMARY KEY,
+      data TEXT
+    )
+  `);
+
+  measure('Initial state (empty database)');
+
+  return db;
+}
+
+// New setup with realistic multi-column schema
 function setupDatabase(disableAutoCheckpoint = false) {
   cleanup();
 
@@ -152,11 +256,57 @@ function setupDatabase(disableAutoCheckpoint = false) {
     );
   }
 
-  // Create table
+  // Create table with realistic schema
   db.exec(`
     CREATE TABLE test_data (
-      id INTEGER PRIMARY KEY,
-      data TEXT
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+      -- IDs and counters
+      asset_id INTEGER,
+      file_id INTEGER,
+      folder_id INTEGER,
+
+      -- Timestamps
+      captured_at INTEGER,
+      imported_at INTEGER,
+      modified_at INTEGER,
+
+      -- Dimensions and sizes
+      width INTEGER,
+      height INTEGER,
+      file_size_bytes INTEGER,
+
+      -- Floats - GPS, ratings, camera settings
+      latitude REAL,
+      longitude REAL,
+      rating REAL,
+      exposure_time REAL,
+      f_number REAL,
+      iso_speed INTEGER,
+      focal_length REAL,
+
+      -- Variable-length strings (fragmentation happens here)
+      file_path TEXT,
+      original_path TEXT,
+      description TEXT,
+      metadata_json TEXT,
+      tags_json TEXT,
+
+      -- Medium strings
+      camera_make TEXT,
+      camera_model TEXT,
+      lens_model TEXT,
+      software TEXT,
+
+      -- Small strings
+      mime_type TEXT,
+      orientation TEXT,
+
+      -- Boolean flags
+      is_favorite INTEGER,
+      is_hidden INTEGER,
+      has_gps INTEGER,
+      has_face INTEGER
     )
   `);
 
@@ -175,7 +325,7 @@ function scenario0to3_LargeTransactions() {
   console.log(
     `${colors.cyan}Test: Single 100MB write transaction (auto-checkpoint enabled)${colors.reset}`
   );
-  let db = setupDatabase(false); // Auto-checkpoint ENABLED
+  let db = setupDatabaseLegacy(false); // Auto-checkpoint ENABLED
 
   const before = measure('Before inserting 100 rows × 1MB each');
 
@@ -209,7 +359,7 @@ function scenario0to3_LargeTransactions() {
   console.log(
     `\n${colors.cyan}Test: Multiple small commits (1MB each, auto-checkpoint enabled)${colors.reset}`
   );
-  db = setupDatabase(false); // Auto-checkpoint ENABLED
+  db = setupDatabaseLegacy(false); // Auto-checkpoint ENABLED
 
   measure('Before inserting 100 rows with individual commits');
 
@@ -249,7 +399,7 @@ function scenario0to3_LargeTransactions() {
   );
 
   // Start fresh with data already committed to main DB
-  db = setupDatabase(false);
+  db = setupDatabaseLegacy(false);
 
   // Insert data
   const insertManyDelete = db.transaction((rows) => {
@@ -325,7 +475,7 @@ function scenario20to21_VacuumEmptyDatabase() {
   printScenarioHeader('20-21', 'VACUUM on Empty Database');
 
   // Start with a large database file
-  let db = setupDatabase(false);
+  let db = setupDatabaseLegacy(false);
 
   // Insert and checkpoint to create large DB file
   const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
@@ -386,7 +536,7 @@ function scenario11_VacuumFullDatabase() {
   console.log(
     `${colors.cyan}Setting up: Inserting 100 rows × 1MB each${colors.reset}`
   );
-  const db = setupDatabase(false);
+  const db = setupDatabaseLegacy(false);
 
   const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
   const insertMany = db.transaction((rows) => {
@@ -666,6 +816,430 @@ function scenario60to66_WalPageComparison() {
 }
 
 /**
+ * UPDATE-based fragmentation test
+ */
+
+function scenarioUpdate_FragmentationFromUpdates() {
+  printScenarioHeader('UPDATE', 'Fragmentation from Variable-Length UPDATEs');
+
+  console.log(
+    `${colors.cyan}Test: UPDATE-based fragmentation (realistic multi-column data)${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}Demonstrates that UPDATEs (not just DELETEs) require VACUUM${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}Using 30+ columns with integers, floats, and variable-length strings${colors.reset}`
+  );
+
+  const db = setupDatabase(false);
+
+  // Prepare insert statement for all columns
+  const insert = db.prepare(`
+    INSERT INTO test_data (
+      asset_id, file_id, folder_id,
+      captured_at, imported_at, modified_at,
+      width, height, file_size_bytes,
+      latitude, longitude, rating, exposure_time, f_number, iso_speed, focal_length,
+      file_path, original_path, description, metadata_json, tags_json,
+      camera_make, camera_model, lens_model, software,
+      mime_type, orientation,
+      is_favorite, is_hidden, has_gps, has_face
+    ) VALUES (
+      ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?,
+      ?, ?,
+      ?, ?, ?, ?
+    )
+  `);
+
+  const insertMany = db.transaction((count, targetSizePerRow) => {
+    for (let i = 0; i < count; i++) {
+      const data = generateRowData(targetSizePerRow);
+      insert.run(
+        data.asset_id, data.file_id, data.folder_id,
+        data.captured_at, data.imported_at, data.modified_at,
+        data.width, data.height, data.file_size_bytes,
+        data.latitude, data.longitude, data.rating, data.exposure_time,
+        data.f_number, data.iso_speed, data.focal_length,
+        data.file_path, data.original_path, data.description,
+        data.metadata_json, data.tags_json,
+        data.camera_make, data.camera_model, data.lens_model, data.software,
+        data.mime_type, data.orientation,
+        data.is_favorite, data.is_hidden, data.has_gps, data.has_face
+      );
+    }
+  });
+
+  console.log(`\n${colors.cyan}Step 1: Insert 100 rows @ 500KB each (realistic schema)${colors.reset}`);
+  insertMany(100, MB / 2); // 500KB per row
+  db.pragma('wal_checkpoint(truncate)');
+
+  const afterInsert = measure('After insert: 100 rows × 500KB = 50MB');
+
+  // UPDATE to larger size (causes row relocation)
+  console.log(
+    `\n${colors.cyan}Step 2: UPDATE all rows to 1MB each (grow variable-length fields)${colors.reset}`
+  );
+  const updateToLarge = db.prepare(`
+    UPDATE test_data SET
+      description = ?,
+      metadata_json = ?,
+      tags_json = ?
+  `);
+  const largeFieldSize = Math.floor((MB - 200) / 3);
+  db.transaction(() => {
+    for (let i = 0; i < 100; i++) {
+      updateToLarge.run(
+        generateString(largeFieldSize),
+        generateString(largeFieldSize),
+        generateString(largeFieldSize)
+      );
+    }
+  })();
+  db.pragma('wal_checkpoint(truncate)');
+
+  const afterGrow = measure('After UPDATE to 1MB: DB grows to ~100MB');
+
+  // UPDATE back to smaller size (leaves free space)
+  console.log(
+    `\n${colors.cyan}Step 3: UPDATE all rows back to 500KB (shrink fields → fragmentation)${colors.reset}`
+  );
+  const updateToSmall = db.prepare(`
+    UPDATE test_data SET
+      description = ?,
+      metadata_json = ?,
+      tags_json = ?
+  `);
+  const smallFieldSize = Math.floor((MB / 2 - 200) / 3);
+  db.transaction(() => {
+    for (let i = 0; i < 100; i++) {
+      updateToSmall.run(
+        generateString(smallFieldSize),
+        generateString(smallFieldSize),
+        generateString(smallFieldSize)
+      );
+    }
+  })();
+  db.pragma('wal_checkpoint(truncate)');
+
+  const afterShrink = measure(
+    'After UPDATE to 500KB: DB stays large (fragmented)'
+  );
+
+  console.log(
+    `\n  ${colors.dim}Database is now fragmented: 50MB of data in ${formatBytes(afterShrink.db)} file${colors.reset}`
+  );
+
+  // Check freelist to confirm fragmentation
+  const freelistCount = db.pragma('freelist_count', { simple: true });
+  const freelistMB = (freelistCount * PAGE_SIZE) / MB;
+  console.log(
+    `  ${colors.dim}Freelist pages: ${freelistCount} (~${freelistMB.toFixed(1)}MB free space)${colors.reset}`
+  );
+
+  if (afterShrink.db > afterInsert.db * 1.3) {
+    console.log(
+      `  ${colors.green}✓ VALIDATED${colors.reset} UPDATEs caused significant fragmentation`
+    );
+  } else {
+    console.log(
+      `  ${colors.yellow}⚠ UNEXPECTED${colors.reset} Less fragmentation than expected`
+    );
+  }
+
+  // Now VACUUM to reclaim space
+  console.log(
+    `\n${colors.cyan}Step 4: VACUUM to reclaim fragmented space${colors.reset}`
+  );
+  db.pragma('wal_autocheckpoint = 0');
+  console.log(`  ${colors.dim}Auto-checkpoint DISABLED${colors.reset}`);
+
+  db.exec('VACUUM');
+
+  const afterVacuum = measure(
+    'After VACUUM: Changes in WAL, DB file unchanged'
+  );
+
+  console.log(
+    `\n  ${colors.dim}Key finding: VACUUM writes to WAL (not main DB)${colors.reset}`
+  );
+
+  if (afterVacuum.wal > 20 * MB) {
+    console.log(
+      `  ${colors.green}✓ VALIDATED${colors.reset} VACUUM wrote to WAL: ${formatBytes(afterVacuum.wal)}`
+    );
+  } else {
+    console.log(
+      `  ${colors.yellow}⚠ UNEXPECTED${colors.reset} WAL smaller than expected: ${formatBytes(afterVacuum.wal)}`
+    );
+  }
+
+  if (afterVacuum.db > afterInsert.db * 1.3) {
+    console.log(
+      `  ${colors.green}✓ VALIDATED${colors.reset} Main DB file unchanged (still ${formatBytes(afterVacuum.db)})`
+    );
+  }
+
+  // Checkpoint to actually apply the changes
+  console.log(
+    `\n${colors.cyan}Step 5: Checkpoint to apply VACUUM changes${colors.reset}`
+  );
+  db.pragma('wal_checkpoint(truncate)');
+
+  const afterCheckpoint = measure('After checkpoint: DB finally shrinks');
+
+  console.log(
+    `\n  ${colors.dim}After checkpoint, DB is compacted${colors.reset}`
+  );
+  printResult(afterInsert.db, afterCheckpoint.db, 0.15);
+
+  const reclaimed = afterShrink.db - afterCheckpoint.db;
+  const percentReclaimed = ((reclaimed / afterShrink.db) * 100).toFixed(1);
+
+  console.log(`\n${colors.green}Summary:${colors.reset}`);
+  console.log(`  Initial size (50MB data):     ${formatBytes(afterInsert.db)}`);
+  console.log(
+    `  After grow/shrink (fragmented): ${formatBytes(afterShrink.db)}`
+  );
+  console.log(
+    `  After VACUUM+checkpoint:        ${formatBytes(afterCheckpoint.db)}`
+  );
+  console.log(
+    `  Space reclaimed:                ${formatBytes(reclaimed)} (${percentReclaimed}%)`
+  );
+
+  db.close();
+}
+
+/**
+ * Test: Does journal_size_limit prevent WAL growth during VACUUM?
+ */
+
+function testJournalSizeLimit() {
+  printScenarioHeader('SIZE-LIMIT', 'VACUUM with journal_size_limit');
+
+  console.log(
+    `${colors.cyan}Question: Does journal_size_limit prevent large WAL during VACUUM?${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}Testing VACUUM with journal_size_limit = 10 MB${colors.reset}`
+  );
+
+  const db = setupDatabaseLegacy(false); // Auto-checkpoint ENABLED
+
+  // Set a small journal size limit
+  const limit = 10 * MB;
+  db.pragma(`journal_size_limit = ${limit}`);
+  console.log(`  ${colors.dim}Set journal_size_limit to ${formatBytes(limit)}${colors.reset}`);
+
+  // Create fragmentation with DELETEs
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+
+  console.log(`\n${colors.cyan}Setup: Create fragmented database${colors.reset}`);
+  insertMany(100);
+  db.pragma('wal_checkpoint(truncate)');
+  const afterInsert = measure('After inserting 100 rows and checkpoint');
+
+  // Delete half the rows
+  db.prepare('DELETE FROM test_data WHERE id <= 50').run();
+  db.pragma('wal_checkpoint(truncate)');
+  const afterDelete = measure('After deleting 50 rows and checkpoint');
+
+  console.log(
+    `\n  ${colors.dim}Database is fragmented: ${formatBytes(afterDelete.db)} (50 rows deleted)${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}Expected WAL after VACUUM: ~50 MB (entire rebuilt database)${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}journal_size_limit: ${formatBytes(limit)} (should prevent WAL > 10 MB?)${colors.reset}`
+  );
+
+  // Now VACUUM with journal_size_limit set
+  console.log(
+    `\n${colors.cyan}Test: VACUUM with journal_size_limit = 10 MB${colors.reset}`
+  );
+
+  const beforeVacuum = measure('Before VACUUM');
+
+  try {
+    db.exec('VACUUM');
+    const afterVacuum = measure('After VACUUM');
+
+    // Check if WAL respected the limit
+    console.log(`\n${colors.yellow}Analysis:${colors.reset}`);
+
+    if (afterVacuum.wal > limit) {
+      const overage = afterVacuum.wal - limit;
+      const overagePercent = ((afterVacuum.wal / limit - 1) * 100).toFixed(0);
+      console.log(
+        `  ${colors.red}✗ WAL EXCEEDED LIMIT${colors.reset} WAL = ${formatBytes(afterVacuum.wal)} (${overagePercent}% over limit)`
+      );
+      console.log(
+        `  ${colors.red}journal_size_limit does NOT prevent WAL growth during VACUUM${colors.reset}`
+      );
+    } else {
+      console.log(
+        `  ${colors.green}✓ WAL RESPECTED LIMIT${colors.reset} WAL = ${formatBytes(afterVacuum.wal)}`
+      );
+      console.log(
+        `  ${colors.green}journal_size_limit DID prevent WAL growth${colors.reset}`
+      );
+    }
+
+    console.log(`\n${colors.bright}Summary:${colors.reset}`);
+    console.log(`  journal_size_limit:   ${formatBytes(limit)}`);
+    console.log(`  WAL after VACUUM:     ${formatBytes(afterVacuum.wal)}`);
+    console.log(`  Limit enforced:       ${afterVacuum.wal <= limit ? 'YES' : 'NO'}`);
+
+  } catch (error) {
+    console.log(`\n${colors.red}ERROR during VACUUM:${colors.reset} ${error.message}`);
+    console.log(`  ${colors.yellow}journal_size_limit may have caused VACUUM to fail${colors.reset}`);
+  }
+
+  db.close();
+}
+
+/**
+ * Test: Does auto-checkpoint save us?
+ */
+
+function testAutoCheckpointBehavior() {
+  printScenarioHeader('AUTO-CP', 'VACUUM with Auto-Checkpoint Enabled');
+
+  console.log(
+    `${colors.cyan}Critical question: Do we NEED to disable auto-checkpoint?${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}Testing VACUUM with default auto-checkpoint (1000 pages ≈ 3.9MB)${colors.reset}`
+  );
+
+  const db = setupDatabaseLegacy(false); // Auto-checkpoint ENABLED (default 1000 pages)
+
+  // Create fragmentation with DELETEs
+  const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
+  const insertMany = db.transaction((rows) => {
+    for (let i = 0; i < rows; i++) {
+      insert.run(ONE_MB_TEXT);
+    }
+  });
+
+  console.log(`\n${colors.cyan}Setup: Create fragmented database${colors.reset}`);
+  insertMany(100);
+  db.pragma('wal_checkpoint(truncate)');
+  const afterInsert = measure('After inserting 100 rows and checkpoint');
+
+  // Delete half the rows
+  db.prepare('DELETE FROM test_data WHERE id <= 50').run();
+  db.pragma('wal_checkpoint(truncate)');
+  const afterDelete = measure('After deleting 50 rows and checkpoint');
+
+  console.log(
+    `\n  ${colors.dim}Database is fragmented: ${formatBytes(afterDelete.db)} (50 rows deleted)${colors.reset}`
+  );
+
+  // Now VACUUM with auto-checkpoint ENABLED
+  console.log(
+    `\n${colors.cyan}Test: VACUUM with auto-checkpoint enabled (no manual disable)${colors.reset}`
+  );
+  console.log(
+    `  ${colors.dim}If auto-checkpoint works, DB should shrink automatically${colors.reset}`
+  );
+
+  const beforeVacuum = measure('Before VACUUM');
+
+  db.exec('VACUUM');
+
+  // Wait a moment for any async checkpoint to complete
+  // (though better-sqlite3 is synchronous, so this shouldn't be necessary)
+  const afterVacuum = measure('Immediately after VACUUM');
+
+  // Check WAL size
+  console.log(`\n${colors.yellow}Analysis:${colors.reset}`);
+
+  if (afterVacuum.wal > 20 * MB) {
+    console.log(
+      `  ${colors.red}✗ LARGE WAL${colors.reset} WAL = ${formatBytes(afterVacuum.wal)}`
+    );
+    console.log(
+      `  ${colors.dim}Auto-checkpoint did NOT prevent large WAL growth${colors.reset}`
+    );
+  } else if (afterVacuum.wal > 1 * MB) {
+    console.log(
+      `  ${colors.yellow}⚠ MEDIUM WAL${colors.reset} WAL = ${formatBytes(afterVacuum.wal)}`
+    );
+    console.log(
+      `  ${colors.dim}Auto-checkpoint may have partially triggered${colors.reset}`
+    );
+  } else {
+    console.log(
+      `  ${colors.green}✓ SMALL WAL${colors.reset} WAL = ${formatBytes(afterVacuum.wal)}`
+    );
+    console.log(
+      `  ${colors.dim}Auto-checkpoint appears to have worked${colors.reset}`
+    );
+  }
+
+  // Check if DB actually shrunk
+  const expectedSize = afterInsert.db * 0.5; // Should be ~50MB
+  const shrinkThreshold = afterInsert.db * 0.6; // Allow 60% as "shrunk"
+
+  if (afterVacuum.db < shrinkThreshold) {
+    console.log(
+      `  ${colors.green}✓ DB SHRUNK${colors.reset} ${formatBytes(beforeVacuum.db)} → ${formatBytes(afterVacuum.db)}`
+    );
+    console.log(
+      `  ${colors.green}ANSWER: Auto-checkpoint WORKS! No manual checkpoint needed.${colors.reset}`
+    );
+  } else {
+    console.log(
+      `  ${colors.red}✗ DB DID NOT SHRINK${colors.reset} ${formatBytes(beforeVacuum.db)} → ${formatBytes(afterVacuum.db)}`
+    );
+    console.log(
+      `  ${colors.red}ANSWER: Auto-checkpoint FAILED. Manual checkpoint required.${colors.reset}`
+    );
+
+    // Try manual checkpoint to confirm
+    console.log(
+      `\n${colors.cyan}Applying manual TRUNCATE checkpoint...${colors.reset}`
+    );
+    db.pragma('wal_checkpoint(truncate)');
+    const afterManual = measure('After manual checkpoint');
+
+    if (afterManual.db < shrinkThreshold) {
+      console.log(
+        `  ${colors.green}✓ CONFIRMED${colors.reset} Manual checkpoint shrunk DB to ${formatBytes(afterManual.db)}`
+      );
+      console.log(
+        `  ${colors.yellow}Recommendation: Always checkpoint(TRUNCATE) after VACUUM${colors.reset}`
+      );
+    }
+  }
+
+  console.log(`\n${colors.bright}Summary:${colors.reset}`);
+  console.log(`  Before VACUUM:        ${formatBytes(beforeVacuum.db)}`);
+  console.log(`  After VACUUM:         ${formatBytes(afterVacuum.db)}`);
+  console.log(`  WAL after VACUUM:     ${formatBytes(afterVacuum.wal)}`);
+
+  const autoWorked = afterVacuum.db < shrinkThreshold;
+  console.log(
+    `  ${autoWorked ? colors.green : colors.red}Auto-checkpoint ${autoWorked ? 'WORKS' : 'DOES NOT WORK'}${colors.reset}`
+  );
+
+  db.close();
+}
+
+/**
  * Comprehensive maintenance sequence test
  */
 
@@ -677,7 +1251,7 @@ function testMaintenanceSequence() {
   );
 
   // Setup database with data
-  const db = setupDatabase(false);
+  const db = setupDatabaseLegacy(false);
 
   const insert = db.prepare('INSERT INTO test_data (data) VALUES (?)');
   const insertMany = db.transaction((rows) => {
@@ -786,6 +1360,9 @@ function main() {
     scenario2_WalCheckpointTruncate();
     scenario20to21_VacuumEmptyDatabase();
     scenario11_VacuumFullDatabase();
+    scenarioUpdate_FragmentationFromUpdates();
+    testAutoCheckpointBehavior(); // Critical: Does auto-checkpoint work?
+    testJournalSizeLimit(); // Critical: Does journal_size_limit prevent WAL growth?
     scenario30to35_EntireIncrementalVacuum();
     scenario40to45_GranularIncrementalVacuum();
     scenario60to66_WalPageComparison();

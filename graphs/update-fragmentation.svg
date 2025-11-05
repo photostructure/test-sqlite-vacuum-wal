@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">
+  <style>
+    .title { font: bold 22px sans-serif; fill: #333; }
+    .subtitle { font: 16px sans-serif; fill: #666; }
+    .label { font: 14px sans-serif; fill: #666; }
+    .value { font: 13px monospace; fill: #333; }
+    .bar-db { fill: #4A90E2; }
+    .bar-wal { fill: #F5A623; }
+    .axis { stroke: #999; stroke-width: 2; }
+    .arrow { stroke: #999; stroke-width: 2; fill: none; marker-end: url(#arrowhead); }
+    .critical { fill: #E74C3C; font-weight: bold; }
+    .success { fill: #27AE60; font-weight: bold; }
+    .warning { fill: #856404; font-weight: bold; }
+  </style>
+
+  <defs>
+    <marker id="arrowhead" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+      <polygon points="0 0, 10 3, 0 6" fill="#999"/>
+    </marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="400" y="30" class="title" text-anchor="middle">UPDATE Fragmentation Sequence</text>
+  <text x="400" y="55" class="subtitle" text-anchor="middle">Realistic 30+ column schema: grow/shrink variable-length fields</text>
+
+  <!-- Y-axis -->
+  <text x="50" y="120" class="label" text-anchor="end">120 MB</text>
+  <text x="50" y="195" class="label" text-anchor="end">90 MB</text>
+  <text x="50" y="270" class="label" text-anchor="end">60 MB</text>
+  <text x="50" y="345" class="label" text-anchor="end">30 MB</text>
+  <text x="50" y="420" class="label" text-anchor="end">0 MB</text>
+
+  <!-- Axes -->
+  <line x1="80" y1="420" x2="750" y2="420" class="axis"/>
+  <line x1="80" y1="120" x2="80" y2="420" class="axis"/>
+
+  <!-- Step 1: After grow/shrink (fragmented) -->
+  <g>
+    <rect x="120" y="170" width="70" height="250" class="bar-db"/>
+    <rect x="200" y="420" width="70" height="0" class="bar-wal"/>
+    <text x="155" y="440" class="value critical" text-anchor="middle">105.70MB</text>
+    <text x="235" y="440" class="value" text-anchor="middle">0B</text>
+    <text x="190" y="95" class="label" text-anchor="middle" font-weight="bold">1. Fragmented</text>
+    <text x="190" y="460" class="label warning" text-anchor="middle">(55MB data + 50MB free)</text>
+  </g>
+
+  <!-- Step 2: After VACUUM -->
+  <g>
+    <rect x="380" y="170" width="70" height="250" class="bar-db"/>
+    <rect x="460" y="285" width="70" height="135" class="bar-wal"/>
+    <text x="415" y="440" class="value" text-anchor="middle">105.70MB</text>
+    <text x="495" y="440" class="value critical" text-anchor="middle">55.46MB</text>
+    <text x="450" y="95" class="label" text-anchor="middle" font-weight="bold">2. After VACUUM</text>
+    <text x="450" y="460" class="label" text-anchor="middle">(DB unchanged!)</text>
+  </g>
+
+  <!-- Step 3: After Checkpoint -->
+  <g>
+    <rect x="640" y="285" width="70" height="135" class="bar-db"/>
+    <rect x="720" y="420" width="70" height="0" class="bar-wal"/>
+    <text x="675" y="440" class="value success" text-anchor="middle">55.14MB</text>
+    <text x="755" y="440" class="value" text-anchor="middle">0B</text>
+    <text x="710" y="95" class="label" text-anchor="middle" font-weight="bold">3. After Checkpoint</text>
+    <text x="710" y="460" class="label success" text-anchor="middle">(48% reclaimed!)</text>
+  </g>
+
+  <!-- Legend -->
+  <rect x="100" y="480" width="25" height="15" class="bar-db"/>
+  <text x="130" y="492" class="label">Main DB</text>
+  <rect x="200" y="480" width="25" height="15" class="bar-wal"/>
+  <text x="230" y="492" class="label">WAL File</text>
+
+</svg>
